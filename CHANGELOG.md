@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.11.0
+- **System updates card** (Settings): Ubuntu with support end, kernel and "restart needed" (Restart server button, type RESTART), CyberPanel installed vs newest, every PHP version with support end and the websites using it, MariaDB version and support, all waiting packages with security fixes first; Install security updates / Install all updates with a live log, Check now, and automatic security updates on/off. Data and actions come from the Server App plugin (one update mechanism for the panel and the phone); without Server App the card says how to get it.
+- Works with the new **Server App** plugin: `/dockerSuite/m/` opens Server App when it is installed, and plugin protection also restores Server App's sidebar link after a CyberPanel upgrade.
+
 ## 0.10.0
 - **Phone app (PWA)** at `/dockerSuite/m/`: install it from Chrome on Android ("Install app") or Safari on iPhone ("Add to Home Screen"). Overview with alerts (website down, service stopped, SSL expiring, disk/memory nearly full, infected files, stopped containers), CPU/memory/disk and services with Restart; Websites with HTTP status, response time, WordPress version, SSL days left, last WP Toolkit backup and a Backup button; Docker containers with Restart/Start; Security with IPs blocked by CrowdSec, ImunifyAV findings, recent logins and the last plugin-protection repair. Refreshes every minute and when the app is reopened. Uses the normal panel login (administrators only).
 - Settings: "Phone app" card with the address and install notes (the panel needs a domain with a real SSL certificate for installing).
