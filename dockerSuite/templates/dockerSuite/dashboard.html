@@ -525,6 +525,16 @@
         <pre class="g-log" id="wLog" style="display:none;max-height:220px"></pre>
       </div>
     </div>
+    <div class="g-card" id="saUpdCard">
+      <div class="g-title"><span><span class="ds-ico"><i class="fas fa-mobile-screen"></i></span> Server App updates</span><span id="pBadge"></span></div>
+      <div class="g-body">
+        <div class="ds-note" style="margin-bottom:12px">Checks <code>ravxvx/cyberpanel-server-app</code> on GitHub. Same safe steps as WP Toolkit: files are checked first, the current version is saved to <code>/root/serverapp-&lt;version&gt;-&lt;date&gt;.tar.gz</code>, and if the panel does not answer after the switch, the previous version is put back.</div>
+        <div id="pInfo" class="g-muted">Press Check.</div>
+        <pre class="g-log" id="pNotes" style="display:none;max-height:220px;white-space:pre-wrap"></pre>
+        <div class="g-actions"><button type="button" class="g-btn" id="pCheck"><i class="fas fa-magnifying-glass"></i> Check for updates</button><button type="button" class="g-btn primary" id="pApply" style="display:none"><i class="fas fa-download"></i> Update Server App</button></div>
+        <pre class="g-log" id="pLog" style="display:none;max-height:220px"></pre>
+      </div>
+    </div>
     <div class="g-card" id="cleanCard">
       <div class="g-title"><span><span class="ds-ico"><i class="fas fa-broom"></i></span> Disk cleanup</span><button type="button" class="g-btn sm" id="cRefresh"><i class="fas fa-arrows-rotate"></i> Measure</button></div>
       <div class="g-body">
@@ -1118,7 +1128,7 @@
     }
     if (which === 'b') { sub(subName || curSub); }
     if (which === 'a') { aiLoadSettings(); loadAudit(); }
-    if (which === 's') { aiLoadSettings(); if (!maintLoaded) { maintLoaded = true; mLoad(true); } if (!suLoaded) { suLoaded = true; suLoad(); } if (!wptChecked) { wptChecked = true; wCheck(true); } if (!cleanLoaded) { cleanLoaded = true; whenIdle(function () { cleanMeasure(true); }); } if (!updChecked) { updChecked = true; whenIdle(function () { updCheck(true); }); } }
+    if (which === 's') { aiLoadSettings(); if (!maintLoaded) { maintLoaded = true; mLoad(true); } if (!suLoaded) { suLoaded = true; suLoad(); } if (!wptChecked) { wptChecked = true; wCheck(true); } if (!saUpdChecked) { saUpdChecked = true; pCheck(true); } if (!cleanLoaded) { cleanLoaded = true; whenIdle(function () { cleanMeasure(true); }); } if (!updChecked) { updChecked = true; whenIdle(function () { updCheck(true); }); } }
     if (which !== 'd') { ctStop(); }
     setHash();
   }
@@ -1452,6 +1462,48 @@
       post(URLS.maint, {action: 'wptupdate'}).then(function (d) {
         if (!d.ok) { throw new Error(d.error || 'Error'); }
         msg('info', 'Updating WP Toolkit Pro (about a minute)...'); $('wApply').style.display = 'none'; wPoll();
+      }).catch(function (e) { msg('bad', e.message); });
+    });
+  });
+
+
+  // ---------------- Server App updates (from GitHub, same tool as WP Toolkit) ----------------
+  var saUpdChecked = false, saUpdTimer = null;
+  function pCheck(quiet) {
+    if (!quiet) { msg('info', 'Checking GitHub for Server App...'); }
+    post(URLS.maint, {action: 'pcheck', app: 'serverApp'}).then(function (d) {
+      if (!d.ok) { throw new Error(d.error || 'Error'); }
+      var c = d.check, b = $('pBadge'); b.innerHTML = '';
+      b.appendChild(c.newer ? badge('warn', 'update ' + c.latest) : (c.installed ? badge('ok', 'up to date') : badge('gray', 'not installed')));
+      $('pInfo').textContent = 'Installed: ' + (c.installed || 'not installed') + ' · on GitHub: ' + (c.latest || '?');
+      $('pNotes').style.display = c.notes ? 'block' : 'none'; $('pNotes').textContent = c.notes || '';
+      $('pApply').style.display = c.newer || !c.installed ? '' : 'none';
+      if (d.update && d.update.running) { pPoll(); }
+      if (!quiet) { msg('ok', c.newer ? 'Server App ' + c.latest + ' is available.' : 'Server App is up to date.'); }
+    }).catch(function (e) { if (!quiet) { msg('bad', e.message); } else { $('pInfo').textContent = 'GitHub check failed: ' + e.message; } });
+  }
+  function pPoll() {
+    if (saUpdTimer) { return; }
+    var fails = 0;
+    saUpdTimer = setInterval(function () {
+      post(URLS.maint, {action: 'pstate', app: 'serverApp'}).then(function (d) {
+        fails = 0; var u = d.update || {};
+        if (u.log) { $('pLog').style.display = 'block'; $('pLog').textContent = u.log.join('\n'); $('pLog').scrollTop = $('pLog').scrollHeight; }
+        if (u.done && !u.running) {
+          clearInterval(saUpdTimer); saUpdTimer = null;
+          msg(u.ok ? 'ok' : 'bad', u.ok ? 'Server App updated.' : 'Server App update failed - see the log (the previous version was kept).');
+          pCheck(true); mLoad(true);
+        }
+      }).catch(function () { if (++fails > 40) { clearInterval(saUpdTimer); saUpdTimer = null; msg('bad', 'Lost contact with the panel - reload the page.'); } });
+    }, 3000);
+  }
+  $('pCheck').addEventListener('click', function () { pCheck(false); });
+  $('pApply').addEventListener('click', function () {
+    var box = el('div'); box.appendChild(el('p', '', 'Update Server App from GitHub now? The panel restarts for a few seconds; your sites keep running.'));
+    openModal('Update Server App', box, 'Update', false, function () {
+      post(URLS.maint, {action: 'pupdate', app: 'serverApp'}).then(function (d) {
+        if (!d.ok) { throw new Error(d.error || 'Error'); }
+        msg('info', 'Updating Server App (about a minute)...'); $('pApply').style.display = 'none'; pPoll();
       }).catch(function (e) { msg('bad', e.message); });
     });
   });

@@ -343,7 +343,9 @@ def overview(request):
 
 
 MAINT_BIN = "/usr/local/sbin/dockersuite-maint"
-MAINT_ACTIONS = ("status", "save", "cleannow", "guardnow", "delete", "wptcheck", "wptstate", "wptupdate")
+MAINT_ACTIONS = ("status", "save", "cleannow", "guardnow", "delete", "wptcheck", "wptstate", "wptupdate",
+                 "pcheck", "pstate", "pupdate")
+UPDATABLE = ("wordpressToolkitPro", "serverApp")   # own plugins the maintenance tool can update from GitHub
 
 
 @require_POST
@@ -360,7 +362,15 @@ def maint(request):
         arg = request.POST.get("data64", "").strip()
         if not B64_RE.match(arg):
             return JsonResponse({"ok": False, "error": "Invalid data."})
+    if action in ("pcheck", "pstate", "pupdate"):
+        arg = request.POST.get("app", "")
+        if arg not in UPDATABLE:
+            return JsonResponse({"ok": False, "error": "Unknown plugin."})
     tool = MAINT_BIN if os.path.exists(MAINT_BIN) else "python3 " + shlex.quote(os.path.join(PLUGIN_DIR, "maint.py"))
+    if action == "pupdate":
+        _sh("mkdir -p %s; if command -v systemd-run >/dev/null 2>&1; then systemd-run --quiet --collect --unit=dockersuite-pupdate-%s-$(date +%%s) %s pupdate %s; "
+            "else setsid nohup %s pupdate %s > /dev/null 2>&1 < /dev/null & fi" % (LOG_DIR, arg, tool, arg, tool, arg))
+        return JsonResponse({"ok": True, "started": True})
     if action in ("wptupdate", "guardnow"):
         # Both can restart the panel. Run them as their own systemd unit, outside lscpd's process group:
         # a restart of lscpd would otherwise kill them half-way (before the health check / rollback).

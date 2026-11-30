@@ -37,12 +37,14 @@ RULES = [
     ("/root/wp-config-*.bak", "keep_days"),
     ("/root/plugins-github-*.tar.gz", "keep_days"),
     ("/root/wptoolkit-*.tar.gz", "keep_days"),
+    ("/root/serverapp-*.tar.gz", "keep_days"),
     ("/root/dockerSuite-*.tar.gz", "keep_days"),
     ("/root/dockersuite-*.tar.gz", "keep_days"),
     ("/usr/local/.cyberpanel-previous-*", "panel_days"),
 ]
 LABELS = {"replaced-": "Plugin version replaced by hand", ".bak-": "Config backup", "wp-config-": "wp-config.php backup",
           "plugins-github-": "Plugin archive", "wptoolkit-": "WP Toolkit version (self-update)",
+          "serverapp-": "Server App version (self-update)",
           "dockersuite-": "Docker Suite version (self-update)", "dockerSuite-": "Docker Suite version",
           ".cyberpanel-previous-": "Previous CyberPanel (left by the upgrader)"}
 
@@ -273,15 +275,18 @@ def status(conf):
     except OSError:
         tail = []
     return {"ok": True, "conf": conf, "apps": apps, "log": tail, "files": candidates(conf), "update": wpt_state(),
-            "cron": os.path.isfile("/etc/cron.d/dockersuite-maint")}
+            "updates": {a: plugin_state(a) for a in PLUGINS}, "cron": os.path.isfile("/etc/cron.d/dockersuite-maint")}
 
 
-# ---------------- WP Toolkit Pro: check / update from GitHub ----------------
+# ---------------- own plugins: check / update from GitHub ----------------
+# plugin folder -> GitHub repo (the folder sits at the top of the repo), name, state file, backup prefix
+PLUGINS = {
+    "wordpressToolkitPro": {"repo": "ravxvx/cyberpanel-wordpress-toolkit-pr", "label": "WP Toolkit",
+                            "state": "/var/log/dockermanager/wpt-update.json", "bk": "wptoolkit"},
+    "serverApp": {"repo": "ravxvx/cyberpanel-server-app", "label": "Server App",
+                  "state": "/var/log/dockermanager/serverapp-update.json", "bk": "serverapp"},
+}
 WPT = "wordpressToolkitPro"
-WPT_REPO = "ravxvx/cyberpanel-wordpress-toolkit-pr"
-WPT_RAW = "https://raw.githubusercontent.com/%s/main/%s/" % (WPT_REPO, WPT)
-WPT_TGZ = "https://codeload.github.com/%s/tar.gz/refs/heads/main" % WPT_REPO
-WPT_STATE = "/var/log/dockermanager/wpt-update.json"
 
 
 def vtuple(v):
@@ -295,66 +300,76 @@ def fetch(url, timeout=30):
         return r.read()
 
 
-def wpt_state():
+def _raw(app):
+    return "https://raw.githubusercontent.com/%s/main/%s/" % (PLUGINS[app]["repo"], app)
+
+
+def plugin_state(app):
     try:
-        with open(WPT_STATE) as handle:
+        with open(PLUGINS[app]["state"]) as handle:
             return json.load(handle)
     except (OSError, ValueError):
         return {}
 
 
-def wpt_check():
-    installed = version(os.path.join(C, WPT))
-    meta = fetch(WPT_RAW + "meta.xml").decode("utf-8", "replace")
+def plugin_check(app):
+    installed = version(os.path.join(C, app))
+    meta = fetch(_raw(app) + "meta.xml").decode("utf-8", "replace")
     m = re.search(r"<version>([^<]+)</version>", meta)
     latest = m.group(1).strip() if m else ""
     notes = ""
-    try:
-        text = fetch(WPT_RAW + "CHANGELOG.md").decode("utf-8", "replace")
+    for name in (_raw(app) + "CHANGELOG.md", "https://raw.githubusercontent.com/%s/main/CHANGELOG.md" % PLUGINS[app]["repo"]):
+        try:
+            text = fetch(name).decode("utf-8", "replace")
+        except Exception:  # noqa: BLE001
+            continue
         parts = re.split(r"(?m)^## ", text)
         news = [p for p in parts[1:] if vtuple(p.split("\n", 1)[0]) > vtuple(installed)]
         notes = "\n".join("## " + p.strip() for p in news[:5])[:4000]
-    except Exception:  # noqa: BLE001
-        pass
-    return {"installed": installed, "latest": latest, "newer": bool(latest) and vtuple(latest) > vtuple(installed), "notes": notes}
+        break
+    return {"app": app, "label": PLUGINS[app]["label"], "installed": installed, "latest": latest,
+            "newer": bool(latest) and vtuple(latest) > vtuple(installed), "notes": notes}
 
 
-def wpt_update():
+def plugin_update(app):
     """Download, verify, back up, swap, run post_install, check the panel; roll back on any failure."""
     import tarfile
     import tempfile
-    state = {"running": True, "done": False, "ok": False, "log": [], "started": int(time.time())}
+    cfg = PLUGINS[app]
+    state = {"app": app, "running": True, "done": False, "ok": False, "log": [], "started": int(time.time())}
 
     def say(text):
         state["log"].append(time.strftime("%H:%M:%S ") + text)
-        log("WP Toolkit update: " + text)
-        with open(WPT_STATE + ".tmp", "w") as handle:
+        log("%s update: %s" % (cfg["label"], text))
+        with open(cfg["state"] + ".tmp", "w") as handle:
             json.dump(state, handle)
-        os.replace(WPT_STATE + ".tmp", WPT_STATE)
+        os.replace(cfg["state"] + ".tmp", cfg["state"])
 
-    live = os.path.join(C, WPT)
+    os.makedirs(os.path.dirname(cfg["state"]), exist_ok=True)
+    tgz = "https://codeload.github.com/%s/tar.gz/refs/heads/main" % cfg["repo"]
+    live = os.path.join(C, app)
     old_dir = live + ".old"
-    tmp = tempfile.mkdtemp(prefix="wpt-upd-")
+    tmp = tempfile.mkdtemp(prefix="plugin-upd-")
     swapped = False
     try:
         say("checking GitHub...")
-        info = wpt_check()
+        info = plugin_check(app)
         say("installed %s, on GitHub %s" % (info["installed"] or "-", info["latest"] or "-"))
         if not info["latest"]:
             raise RuntimeError("cannot read the version on GitHub")
-        say("downloading %s ..." % WPT_TGZ)
+        say("downloading %s ..." % tgz)
         arc = os.path.join(tmp, "src.tgz")
         with open(arc, "wb") as handle:
-            handle.write(fetch(WPT_TGZ, timeout=120))
+            handle.write(fetch(tgz, timeout=120))
         with tarfile.open(arc) as tf:
             for member in tf.getmembers():
                 name = member.name
                 if name.startswith("/") or ".." in name.split("/") or member.issym() or member.islnk() or member.isdev():
                     raise RuntimeError("unsafe file in the archive: %s" % name)
             tf.extractall(os.path.join(tmp, "x"))
-        found = glob.glob(os.path.join(tmp, "x", "*", WPT))
+        found = glob.glob(os.path.join(tmp, "x", "*", app))
         if not found:
-            raise RuntimeError("the archive has no %s folder" % WPT)
+            raise RuntimeError("the archive has no %s folder" % app)
         new = found[0]
         newv = version(new)
         if not newv:
@@ -364,15 +379,16 @@ def wpt_update():
             r = sh("python3 -m py_compile %s" % f)
             if r.returncode != 0:
                 raise RuntimeError("Python syntax error in %s: %s" % (os.path.basename(f), r.stderr[-300:]))
-        for f in glob.glob(os.path.join(new, "bin", "*.sh")) + [os.path.join(new, x) for x in ("post_install", "pre_install", "pre_remove")]:
+        shells = glob.glob(os.path.join(new, "bin", "*.sh")) + glob.glob(os.path.join(new, "*.sh"))
+        for f in shells + [os.path.join(new, x) for x in ("post_install", "pre_install", "pre_remove")]:
             if os.path.isfile(f):
                 r = sh("bash -n %s" % f)
                 if r.returncode != 0:
                     raise RuntimeError("shell syntax error in %s" % os.path.basename(f))
         sh("find %s -name __pycache__ -prune -exec rm -rf {} +" % new)
         if os.path.isdir(live):
-            bk = "/root/wptoolkit-%s-%s.tar.gz" % (info["installed"] or "old", time.strftime("%Y%m%d-%H%M%S"))
-            r = sh("tar -czf %s -C %s %s" % (bk, C, WPT))
+            bk = "/root/%s-%s-%s.tar.gz" % (cfg["bk"], info["installed"] or "old", time.strftime("%Y%m%d-%H%M%S"))
+            r = sh("tar -czf %s -C %s %s" % (bk, C, app))
             if r.returncode != 0:
                 raise RuntimeError("could not back up the current version")
             os.chmod(bk, 0o600)
@@ -389,7 +405,7 @@ def wpt_update():
                 os.lchown(name, st.st_uid, st.st_gid)
         say("files replaced, running post_install (the panel restarts) ...")
         sh("sh %s/post_install" % live)
-        register([WPT])
+        register([app])
         time.sleep(15)
         code = panel_code()
         if code not in ("200", "302"):
@@ -401,9 +417,9 @@ def wpt_update():
         if os.path.exists(old_dir):
             shutil.rmtree(old_dir)
         if os.path.isdir(B):
-            mirror(live, os.path.join(B, WPT))
+            mirror(live, os.path.join(B, app))
         state["ok"] = True
-        say("done: WP Toolkit %s is installed (panel %s)" % (version(live), code))
+        say("done: %s %s is installed (panel %s)" % (cfg["label"], version(live), code))
     except Exception as exc:  # noqa: BLE001
         say("FAILED: %s" % exc)
         if swapped and os.path.isdir(old_dir):
@@ -415,6 +431,21 @@ def wpt_update():
         shutil.rmtree(tmp, ignore_errors=True)
         state["running"], state["done"] = False, True
         say("finished")
+
+
+def wpt_state():
+    return plugin_state(WPT)
+
+
+def wpt_check():
+    return plugin_check(WPT)
+
+
+def run_update(app):
+    st = plugin_state(app)
+    if st.get("running") and time.time() - st.get("started", 0) < 900:
+        return
+    plugin_update(app)
 
 
 def main():
@@ -434,10 +465,11 @@ def main():
         clean(conf)
         return 0
     if cmd == "wptupdate":
-        st = wpt_state()
-        if st.get("running") and time.time() - st.get("started", 0) < 900:
-            return 0
-        wpt_update()
+        run_update(WPT)
+        return 0
+    if cmd == "pupdate":
+        if arg in PLUGINS:
+            run_update(arg)
         return 0
     try:
         if cmd == "status":
@@ -453,6 +485,13 @@ def main():
             out = {"ok": True, "check": wpt_check(), "update": wpt_state()}
         elif cmd == "wptstate":
             out = {"ok": True, "update": wpt_state()}
+        elif cmd in ("pcheck", "pstate"):
+            if arg not in PLUGINS:
+                out = {"ok": False, "error": "unknown plugin"}
+            elif cmd == "pcheck":
+                out = {"ok": True, "check": plugin_check(arg), "update": plugin_state(arg)}
+            else:
+                out = {"ok": True, "update": plugin_state(arg)}
         elif cmd == "delete":
             path = base64.b64decode(arg).decode("utf-8")
             allowed = {r["path"] for r in candidates(conf)}
