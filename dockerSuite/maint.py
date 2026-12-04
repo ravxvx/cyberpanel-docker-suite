@@ -448,6 +448,94 @@ def run_update(app):
     plugin_update(app)
 
 
+# ---------------- diagnostic report (text to copy into a support chat; no secrets) ----------------
+SECRET_RE = [
+    (re.compile(r"(?i)(pass(word|wd)?|secret|token|api[_-]?key|auth)(\s*[=:]\s*|\s+)\S+"), r"\1\3[hidden]"),
+    (re.compile(r"[A-Za-z0-9+/_-]{40,}={0,2}"), "[long-string-hidden]"),
+    (re.compile(r"(?i)\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b"), "[email]"),
+]
+
+
+def redact(text):
+    for rx, rep in SECRET_RE:
+        text = rx.sub(rep, text)
+    return text
+
+
+def tail_match(path, pattern, n=10, max_bytes=2 * 1024 * 1024):
+    try:
+        size = os.path.getsize(path)
+        with open(path, "rb") as handle:
+            handle.seek(max(0, size - max_bytes))
+            lines = handle.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return []
+    rx = re.compile(pattern) if pattern else None
+    return [l[:300] for l in lines if not rx or rx.search(l)][-n:]
+
+
+def site_times():
+    import concurrent.futures
+    doms = sorted({os.path.basename(os.path.dirname(v)) for v in glob.glob("/usr/local/lsws/conf/vhosts/*/vhost.conf")})
+    doms = [d for d in doms if "." in d][:25]
+
+    def one(d):
+        r = sh("curl -sk -m 10 -o /dev/null --resolve %s:443:127.0.0.1 -w '%%{http_code} %%{time_starttransfer}' https://%s/" % (d, d))
+        code, _, t = (r.stdout.strip() or "000 0").partition(" ")
+        try:
+            return "  %-40s %s  %.2fs%s" % (d, code, float(t), "  <-- SLOW" if float(t) > 1.5 else "")
+        except ValueError:
+            return "  %-40s %s" % (d, code)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+        return list(pool.map(one, doms))
+
+
+def diag():
+    out = []
+
+    def sec(title, lines):
+        out.append("")
+        out.append("== " + title)
+        out.extend(lines if lines else ["  (nothing)"])
+
+    def cmd(c, n=40):
+        r = sh(c)
+        return ["  " + l[:300] for l in (r.stdout + r.stderr).strip().splitlines()[:n]]
+
+    try:
+        cpv = json.load(open(C + "/version.txt"))
+        cpv = "%s build %s" % (cpv.get("version"), cpv.get("build"))
+    except (OSError, ValueError):
+        cpv = "?"
+    out.append("DIAGNOSTIC REPORT  %s  host %s" % (time.strftime("%Y-%m-%d %H:%M %Z"), os.uname().nodename))
+    out.append("OS: %s | kernel %s | CyberPanel %s" % (sh(". /etc/os-release; echo $PRETTY_NAME").stdout.strip(), os.uname().release, cpv))
+    out.append("Plugins: " + ", ".join("%s %s" % (a, version(os.path.join(C, a)) or "-") for a in ("dockerSuite", "wordpressToolkitPro", "serverApp")))
+    sec("Load / uptime", cmd("uptime"))
+    sec("Memory", cmd("free -m"))
+    sec("Disk", cmd("df -h -x tmpfs -x devtmpfs -x overlay -x squashfs"))
+    sec("CPU (vmstat 1 3; 'st' = CPU taken by the host)", cmd("vmstat 1 3"))
+    units = ["lsws", "lscpd", "mariadb", "docker", "postfix", "dovecot", "pdns", "opendkim", "crowdsec", "imunify-antivirus", "redis-server", "firewalld", "cron"]
+    sec("Services", ["  %-20s %s" % (u, sh("systemctl is-active %s" % u).stdout.strip() or "?") for u in units])
+    sec("Failed systemd units", cmd("systemctl --failed --no-legend --plain"))
+    sec("Websites (local, time to first byte)", site_times())
+    sec("PHP versions / OPcache size", cmd("for d in /usr/local/lsws/lsphp*; do v=$(basename $d); m=$(grep -rhE '^opcache.memory_consumption' $d/etc 2>/dev/null | tail -1); echo \"$v ${m:-opcache default}\"; done"))
+    sec("PHP fatal errors (last 10 in LiteSpeed stderr.log)", tail_match("/usr/local/lsws/logs/stderr.log", r"Fatal|Cannot allocate", 10))
+    sec("LiteSpeed errors (last 15)", tail_match("/usr/local/lsws/logs/error.log", r"\[ERROR\]|\[CRIT\]|\[ALERT\]", 15))
+    sec("Panel log (last 15)", tail_match("/home/cyberpanel/error-logs.txt", None, 15))
+    sec("Plugin guard log (last 8)", tail_match(LOG, None, 8))
+    sec("Out-of-memory kills (kernel)", cmd("dmesg -T 2>/dev/null | grep -iE 'out of memory|oom-kill' | tail -5"))
+    sec("Top processes by memory", cmd("ps -eo pid,user,%mem,%cpu,etime,comm --sort=-%mem | head -8"))
+    sec("Top processes by CPU", cmd("ps -eo pid,user,%cpu,%mem,etime,comm --sort=-%cpu | head -8"))
+    sec("Docker containers", cmd("docker ps -a --format '{{.Names}}  {{.Status}}  {{.Image}}' 2>/dev/null"))
+    sec("Firewall", cmd("firewall-cmd --list-services 2>/dev/null; firewall-cmd --list-ports 2>/dev/null"))
+    sec("Mail queue", cmd("postqueue -p 2>/dev/null | tail -1"))
+    sec("Failed SSH logins (last 24 h)", cmd("journalctl -u ssh -u sshd --since '-24h' --no-pager 2>/dev/null | grep -cE 'Failed password|Invalid user'"))
+    sec("Updates waiting", cmd("apt list --upgradable 2>/dev/null | grep -vc '^Listing'"))
+    out.append("")
+    out.append("(passwords, keys, long tokens and e-mail addresses are hidden)")
+    return redact("\n".join(out))
+
+
 def main():
     if os.geteuid() != 0:
         print(json.dumps({"ok": False, "error": "must run as root"}))
@@ -483,6 +571,8 @@ def main():
             out["files"] = candidates(conf)
         elif cmd == "wptcheck":
             out = {"ok": True, "check": wpt_check(), "update": wpt_state()}
+        elif cmd == "diag":
+            out = {"ok": True, "report": diag()}
         elif cmd == "wptstate":
             out = {"ok": True, "update": wpt_state()}
         elif cmd in ("pcheck", "pstate"):
