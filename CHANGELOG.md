@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.13.0
+- **Diagnostics tab**: one click builds a read-only report of the server (load, memory, disk, CPU steal, services, time to first byte of every website, PHP fatal errors and OPcache sizes, LiteSpeed and panel errors, out-of-memory kills, busiest processes, containers, firewall, mail queue, failed SSH logins, waiting updates). Passwords, keys, long tokens and e-mail addresses are hidden. Copy or download it as .txt. Also `dockersuite-maint diag`; Server App 0.2.3 shows the same report on the phone.
+
 ## 0.12.0
 - **Server App updates card** (Settings): checks `ravxvx/cyberpanel-server-app` on GitHub and installs a newer version with the same safe steps as WP Toolkit (file checks, backup to `/root/serverapp-<version>-<date>.tar.gz`, panel test, automatic rollback). The Server App phone app uses the same tool for its own "Update" button.
 - The maintenance tool (`dockersuite-maint`) now updates any of the own plugins: `pcheck|pstate|pupdate <plugin>`; the old `wptcheck|wptstate|wptupdate` commands still work.

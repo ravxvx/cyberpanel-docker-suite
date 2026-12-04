@@ -229,6 +229,7 @@
     <button type="button" class="ds-tab" id="tabBtnG"><i class="fas fa-headset"></i> GLPI <span class="n" id="tabNG">-</span></button>
     <button type="button" class="ds-tab" id="tabBtnB"><i class="fas fa-box-archive"></i> Backups</button>
     <button type="button" class="ds-tab" id="tabBtnA"><i class="fas fa-wand-magic-sparkles"></i> Assistant</button>
+    <button type="button" class="ds-tab" id="tabBtnX"><i class="fas fa-stethoscope"></i> Diagnostics</button>
     <button type="button" class="ds-tab" id="tabBtnS"><i class="fas fa-gear"></i> Settings <span class="n dot" id="tabNS" style="display:none">!</span></button>
   </div>
 
@@ -399,6 +400,17 @@
     </div>
   </div>
 
+  </div>
+
+  <div id="tabDiag" style="display:none">
+    <div class="g-card">
+      <div class="g-title"><span><span class="ds-ico"><i class="fas fa-stethoscope"></i></span> Diagnostic report</span></div>
+      <div class="g-body">
+        <div class="ds-note" style="margin-bottom:12px">One click collects what is needed to find a problem: load, memory, disk, CPU steal, services, response time of every website, PHP errors and OPcache sizes, LiteSpeed and panel errors, out-of-memory kills, busiest processes, containers, firewall, mail queue. Read-only - nothing is changed. Passwords, keys, long tokens and e-mail addresses are hidden, so you can paste it into a support chat.</div>
+        <div class="g-actions"><button type="button" class="g-btn primary" id="xRun"><i class="fas fa-play"></i> Generate report</button><button type="button" class="g-btn" id="xCopy" style="display:none"><i class="fas fa-copy"></i> Copy</button><button type="button" class="g-btn" id="xSave" style="display:none"><i class="fas fa-download"></i> Download .txt</button></div>
+        <pre class="g-log" id="xOut" style="display:none;max-height:600px;white-space:pre-wrap"></pre>
+      </div>
+    </div>
   </div>
 
   <div id="tabAssistant" style="display:none">
@@ -1101,9 +1113,29 @@
       msg('ok', 'Passphrase shown.');
     }).catch(function (e) { msg('bad', e.message); }).then(function () { setBusy(false); });
   });
+
+  // ---------------- Diagnostics: read-only report to copy into a support chat ----------------
+  $('xRun').addEventListener('click', function () {
+    var b = $('xRun'); b.disabled = true; msg('info', 'Collecting the report (about 15 seconds)...');
+    post(URLS.maint, {action: 'diag'}).then(function (d) {
+      if (!d.ok) { throw new Error(d.error || 'Error'); }
+      $('xOut').style.display = 'block'; $('xOut').textContent = d.report;
+      $('xCopy').style.display = ''; $('xSave').style.display = ''; msg('ok', 'Report ready.');
+    }).catch(function (e) { msg('bad', e.message); }).then(function () { b.disabled = false; });
+  });
+  $('xCopy').addEventListener('click', function () {
+    var t = $('xOut').textContent;
+    (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject()).then(function () { msg('ok', 'Copied - paste it into the chat.'); })
+      .catch(function () { var r = document.createRange(); r.selectNodeContents($('xOut')); var sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(r); msg('info', 'Text selected - press Ctrl+C.'); });
+  });
+  $('xSave').addEventListener('click', function () {
+    var a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([$('xOut').textContent], {type: 'text/plain'}));
+    a.download = 'server-report-' + new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-') + '.txt'; document.body.appendChild(a); a.click(); a.remove();
+  });
+
   // ---------------- tabs (+ deep links: #tab=containers&ct=name) ----------------
   var TABS = {o: ['tabBtnO', 'tabOverview', 'overview'], d: ['tabBtnD', 'tabDocker', 'containers'], g: ['tabBtnG', 'tabGlpi', 'glpi'],
-    b: ['tabBtnB', 'tabBackups', 'backups'], a: ['tabBtnA', 'tabAssistant', 'assistant'], s: ['tabBtnS', 'tabSettings', 'settings']};
+    b: ['tabBtnB', 'tabBackups', 'backups'], a: ['tabBtnA', 'tabAssistant', 'assistant'], x: ['tabBtnX', 'tabDiag', 'diagnostics'], s: ['tabBtnS', 'tabSettings', 'settings']};
   var SUBS = {srv: ['subBtnSrv', 'subSrv'], sched: ['subBtnSched', 'subSched'], nas: ['subBtnNas', 'subNas']};
   var curTab = 'o', curSub = 'srv', versionsLoaded = false, CT = {name: '', timer: null}, CTROWS = {};
   function setHash() {

@@ -344,7 +344,7 @@ def overview(request):
 
 MAINT_BIN = "/usr/local/sbin/dockersuite-maint"
 MAINT_ACTIONS = ("status", "save", "cleannow", "guardnow", "delete", "wptcheck", "wptstate", "wptupdate",
-                 "pcheck", "pstate", "pupdate")
+                 "pcheck", "pstate", "pupdate", "diag")
 UPDATABLE = ("wordpressToolkitPro", "serverApp")   # own plugins the maintenance tool can update from GitHub
 
 
